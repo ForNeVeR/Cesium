@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 Cesium contributors <https://github.com/ForNeVeR/Cesium>
+// SPDX-FileCopyrightText: 2025-2026 Cesium contributors <https://github.com/ForNeVeR/Cesium>
 //
 // SPDX-License-Identifier: MIT
 
@@ -119,6 +119,13 @@ public record CPreprocessor(
             }
             case DefineDirective define:
             {
+                // C23 Standard, section 6.10.5 Macro replacement.
+                if (define.Parameters is not { HasEllipsis: true }
+                    && define.Replacement.FirstOrDefault(t => t.Text == "__VA_OPT__") is { } vaOpt)
+                    throw new PreprocessorException(
+                        vaOpt.Location,
+                        "__VA_OPT__ is only allowed in the replacement list of a variadic macro.");
+
                 var macroName = define.Identifier.Text;
                 MacroContext.DefineMacro(macroName, define.Parameters, define.Replacement);
 

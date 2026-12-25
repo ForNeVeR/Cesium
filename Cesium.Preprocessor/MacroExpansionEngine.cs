@@ -250,7 +250,7 @@ public class MacroExpansionEngine(IWarningProcessor<PreprocessorWarning> warning
                 case { Text: "#" } when PeekSignificant() is { Kind: CPreprocessorTokenType.PreprocessingToken }:
                 {
                     var next = ConsumeSignificant();
-                    var sequence = ExpandMacros(ProcessTokenNoHash(next), disabledMacros);
+                    var sequence = SubstituteToken(next);
 
                     foreach (var space in ClearSpaceBuffer())
                     {
@@ -277,6 +277,13 @@ public class MacroExpansionEngine(IWarningProcessor<PreprocessorWarning> warning
                     }
 
                     var next = ConsumeSignificant();
+                    if (next is { Text: "__VA_OPT__" })
+                    {
+                        // May give any number of tokens, including none.
+                        token = next;
+                        goto default;
+                    }
+
                     var sequence = ExpandMacros(ProcessTokenNoHash(next), disabledMacros);
 
                     // TODO[#542]: Figure out what to do if the sequence is more than one item.
@@ -294,7 +301,7 @@ public class MacroExpansionEngine(IWarningProcessor<PreprocessorWarning> warning
                         yield return space;
                     }
 
-                    var sequence = ExpandMacros(ProcessTokenNoHash(token), disabledMacros);
+                    var sequence = SubstituteToken(token);
                     foreach (var item in sequence)
                     {
                         yield return item;
@@ -343,6 +350,52 @@ public class MacroExpansionEngine(IWarningProcessor<PreprocessorWarning> warning
             return currentToken;
         }
 
+        IEnumerable<IToken<CPreprocessorTokenType>> SubstituteToken(IToken<CPreprocessorTokenType> token) =>
+            token is { Text: "__VA_OPT__" }
+                ? SubstituteVaOpt(token)
+                : ExpandMacros(ProcessTokenNoHash(token), disabledMacros);
+
+        // C23 Standard, section 6.10.5.1 Argument substitution.
+        IEnumerable<IToken<CPreprocessorTokenType>> SubstituteVaOpt(IToken<CPreprocessorTokenType> vaOpt)
+        {
+            while (!lexer.IsEnd && lexer.Peek() is { Kind: CPreprocessorTokenType.WhiteSpace })
+                lexer.Consume();
+
+            if (lexer.IsEnd || lexer.Consume() is not { Kind: CPreprocessorTokenType.LeftParen })
+                throw new PreprocessorException(vaOpt.Location, "__VA_OPT__ must be followed by '('.");
+
+            var content = new List<IToken<CPreprocessorTokenType>>();
+            var depth = 1;
+            while (true)
+            {
+                if (lexer.IsEnd)
+                    throw new PreprocessorException(vaOpt.Location, "Unterminated __VA_OPT__.");
+
+                var token = lexer.Consume();
+                if (token is { Text: "__VA_OPT__" })
+                    throw new PreprocessorException(token.Location, "__VA_OPT__ cannot be nested.");
+
+                if (token is { Kind: CPreprocessorTokenType.LeftParen }) ++depth;
+                if (token is { Kind: CPreprocessorTokenType.RightParen } && --depth == 0) break;
+                if (content.Count > 0 || token is not { Kind: CPreprocessorTokenType.WhiteSpace }) content.Add(token);
+            }
+
+            while (content is [.., { Kind: CPreprocessorTokenType.WhiteSpace }])
+                content.RemoveAt(content.Count - 1);
+
+            // Separate the content from a PreprocessingToken directly after it, unless that is an empty argument.
+            if (!lexer.IsEnd
+                && lexer.Peek() is { Kind: CPreprocessorTokenType.PreprocessingToken } next
+                && ProcessTokenNoHash(next).Any())
+                spaceBuffer.Add(new Token<CPreprocessorTokenType>(
+                    next.Range, next.Location, " ", CPreprocessorTokenType.WhiteSpace));
+
+            // Do not rescan the content alone: a macro call may end after it, as in EXAMPLE 1 of the section.
+            return arguments.VarArg is [] or [[]]
+                ? []
+                : SubstituteMacroArguments(macroNameToken, arguments, content, disabledMacros);
+        }
+
         IEnumerable<IToken<CPreprocessorTokenType>> ProcessTokenNoHash(IToken<CPreprocessorTokenType> token)
         {
             switch (token)
@@ -358,7 +411,6 @@ public class MacroExpansionEngine(IWarningProcessor<PreprocessorWarning> warning
 
                     break;
                 }
-                // TODO[#541]: __VA_OPT__, see also rules for __VA_ARGS__ regarding the nested expansion.
                 case { Kind: CPreprocessorTokenType.PreprocessingToken, Text: "__VA_ARGS__" }:
                 {
                     var isFirst = true;

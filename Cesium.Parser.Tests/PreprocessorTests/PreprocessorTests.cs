@@ -1205,4 +1205,52 @@ MAP_UD_I(PRINT_STREAM_I, 1, 2, 3, 4, 5)
 #define PRINT_STREAM_I(x) printf ("d: d\n");
 MAP_UD_I(PRINT_STREAM_I, 1, 2, 3, 4, 5)
 """);
+
+    /// <remarks>
+    /// F, H2 and E1 (called F in EXAMPLE 1) with their calls are from the C23 Standard, section 6.10.5.1 Argument
+    /// substitution. H3, H4 and H5 from there need placemarkers, see #542.
+    /// </remarks>
+    [Fact]
+    public Task VaOpt() => DoTest("""
+#define EMP
+#define F(...) f(0 __VA_OPT__(,) __VA_ARGS__)
+F(a, b, c)
+F()
+F(EMP)
+#define H2(X, Y, ...) __VA_OPT__(X ## Y,) __VA_ARGS__
+H2(a, b, c, d)
+#define STR(X, ...) #__VA_OPT__ ( X (__VA_ARGS__) );
+STR(x, 1)
+STR(x, ,)
+#define PASTE(X, ...) a ## __VA_OPT__( X (c) d ) ## b
+PASTE(x, 1)
+PASTE(x)
+#define NEXT(X, ...) X ## __VA_OPT__(a)X
+NEXT(x, 1)
+NEXT(x)
+#define LPAREN() (
+#define G(Q) 42
+#define E1(R, X, ...) __VA_OPT__(G R X) )
+int x = E1(LPAREN(), 0, <:-);
+""");
+
+    [Fact, NoVerify]
+    public async Task VaOptBeforeEmptyArgument() => Assert.Equal("xa\n", await DoPreprocess("""
+#define CAT(X, Y) X ## Y
+#define F(X, ...) CAT(x,__VA_OPT__(a)X)
+F(, 1)
+""", onWarning: _ => { }));
+
+    [Theory, NoVerify]
+    [InlineData("#define F(x) __VA_OPT__(x)", "__VA_OPT__ is only allowed in the replacement list of a variadic macro.")]
+    [InlineData("#define F __VA_OPT__(x)", "__VA_OPT__ is only allowed in the replacement list of a variadic macro.")]
+    [InlineData("#define F(...) __VA_OPT__(a __VA_OPT__(b))\nF()", "__VA_OPT__ cannot be nested.")]
+    [InlineData("#define F(...) __VA_OPT__ a\nF()", "__VA_OPT__ must be followed by '('.")]
+    [InlineData("#define F(...) __VA_OPT__ \nF()", "__VA_OPT__ must be followed by '('.")]
+    [InlineData("#define F(...) __VA_OPT__((a)\nF()", "Unterminated __VA_OPT__.")]
+    public async Task VaOptErrors(string source, string expectedMessage)
+    {
+        var ex = await Assert.ThrowsAsync<PreprocessorException>(() => DoPreprocess(source));
+        Assert.Equal(expectedMessage, ex.RawMessage);
+    }
 }
